@@ -156,7 +156,7 @@ void operate_mode_switch(struct touchpanel_data* ts) {
         }
 
         if (ts->face_detect_support) {
-            if (ts->fd_enable && !infra_prox_far) {
+            if (ts->fd_enable) {
                 input_event(ts->ps_input_dev, EV_MSC, MSC_RAW, 0);
                 input_sync(ts->ps_input_dev);
             }
@@ -988,11 +988,6 @@ static void tp_face_detect_handle(struct touchpanel_data* ts) {
 
     ps_state = ts->ts_ops->get_face_state(ts->chip_data);
     if (ps_state < 0) return;
-
-    if(infra_prox_far && !ps_state){
-        TPD_INFO("Not overriding since userspace proximity reported near event.");
-        return;
-    }
 
     input_event(ts->ps_input_dev, EV_MSC, MSC_RAW, ps_state);
     input_sync(ts->ps_input_dev);
@@ -2016,60 +2011,6 @@ static ssize_t proc_glove_control_read(struct file* file, char __user* user_buf,
 static const struct file_operations proc_glove_control_fops = {
         .write = proc_glove_control_write,
         .read = proc_glove_control_read,
-        .open = simple_open,
-        .owner = THIS_MODULE,
-};
-
-static ssize_t prox_mask_show(struct file *file, char __user *user_buf, size_t count, loff_t *ppos)
-{
-    char page[PAGESIZE] = {0};
-    snprintf(page, PAGESIZE-1, "%d\n", infra_prox_far);
-    return simple_read_from_buffer(user_buf, count, ppos, page, strlen(page));
-}
-
-static ssize_t prox_mask_write(struct file *file, const char __user *user_buf, size_t count, loff_t *ppos)
-{
-    struct touchpanel_data *ts = PDE_DATA(file_inode(file));
-    int value = 0;
-    char buf[4] = {0};
-
-    if (count > 2 || !ts)
-        return count;
-
-    if (copy_from_user(buf, user_buf, count)) {
-        TPD_INFO("%s: read proc input error.\n", __func__);
-        return count;
-    }
-
-    sscanf(buf, "%d", &value);
-    if (value > 2){
-        TPD_INFO("BSDK PROXIMITY?");
-        return count;
-    }
-    TPD_INFO("%d was the userspace proximity value", value);
-
-    // Invert the userspace value
-    infra_prox_far = !(!!value);
-    TPD_INFO("%s was the value of infra proximity", infra_prox_far ? "Near": "Far");
-
-    // Make sure the touchpanel is suspended before writing event node.
-    if(!(!!ts->fd_enable) && (infra_prox_far || !infra_prox_far)) {
-        TPD_INFO("proximity Bailing out, Suspend Status:%d, TP_PS:%d, INFRA_PS:%d", !!ts->is_suspended , !!ts->fd_enable, infra_prox_far);
-        return count;
-    }
-
-    //hold mutex & send event
-    mutex_lock(&ts->mutex);
-    input_event(ts->ps_input_dev, EV_MSC, MSC_RAW, infra_prox_far);
-    input_sync(ts->ps_input_dev);
-    mutex_unlock(&ts->mutex);
-
-    return count;
-}
-
-static const struct file_operations prox_mask_control_fops = {
-        .write = prox_mask_write,
-        .read =  prox_mask_show,
         .open = simple_open,
         .owner = THIS_MODULE,
 };
@@ -3594,12 +3535,6 @@ static int init_touchpanel_proc(struct touchpanel_data* ts) {
             ret = -ENOMEM;
             TPD_INFO("%s: Couldn't create proc entry, %d\n", __func__, __LINE__);
         }
-    }
-
-    prEntry_tmp = proc_create_data("prox_mask", 0666, prEntry_tp, &prox_mask_control_fops, ts);
-    if (prEntry_tmp == NULL) {
-        ret = -ENOMEM;
-        TPD_INFO("%s: Couldn't create proc entry, %d\n", __func__, __LINE__);
     }
 
     // proc files-step2-5:/proc/touchpanel/glove_mode_enable (Glove mode related interface)
@@ -6535,7 +6470,6 @@ static void tp_resume(struct device* dev) {
         }
     }
 
-    infra_prox_far = false;
     queue_work(ts->speedup_resume_wq, &ts->speed_up_work);
     return;
 

@@ -11,6 +11,7 @@
 **   Hu.Jie          2018/03/17        1.0           Build this moudle
 ******************************************************************/
 #include <linux/dsi_oppo_support.h>
+#include <linux/kobject.h>
 #include <soc/oplus/boot_mode.h>
 #include <soc/oplus/oplus_project.h>
 #include <soc/oplus/device_info.h>
@@ -168,11 +169,12 @@ void notifier_oppo_display_status(enum oppo_display_power_status power_status) {
 }
 
 void set_oppo_display_power_status(enum oppo_display_power_status power_status) {
-	oppo_display_status = power_status;
+	if (xchg(&oppo_display_status, power_status) != power_status)
+		sysfs_notify(kernel_kobj, "oppo_display", "power_status");
 }
 
 enum oppo_display_power_status get_oppo_display_power_status(void) {
-	return oppo_display_status;
+	return READ_ONCE(oppo_display_status);
 }
 EXPORT_SYMBOL(get_oppo_display_power_status);
 
