@@ -1090,6 +1090,7 @@ int dsi_display_set_power(struct drm_connector *connector,
 	struct dsi_display *display = disp;
 	int rc = 0;
 	struct msm_drm_notifier notifier_data;
+	enum oppo_display_power_status previous = OPPO_DISPLAY_POWER_ON;
 	int blank;
 
 	if (!display || !display->panel) {
@@ -1104,8 +1105,10 @@ int dsi_display_set_power(struct drm_connector *connector,
 		case OPPO_DISPLAY_NORMAL_SCENE:
 		case OPPO_DISPLAY_NORMAL_HBM_SCENE:
 			rc = dsi_panel_set_lp1(display->panel);
-			rc = dsi_panel_set_lp2(display->panel);
-			set_oppo_display_scene(OPPO_DISPLAY_AOD_SCENE);
+			if (!rc)
+				rc = dsi_panel_set_lp2(display->panel);
+			if (!rc)
+				set_oppo_display_scene(OPPO_DISPLAY_AOD_SCENE);
 			break;
 		case OPPO_DISPLAY_AOD_HBM_SCENE:
 			blank = MSM_DRM_BLANK_POWERDOWN;
@@ -1120,7 +1123,8 @@ int dsi_display_set_power(struct drm_connector *connector,
 				mutex_lock(&display->panel->panel_lock);
 				rc = dsi_panel_tx_cmd_set(display->panel, DSI_CMD_AOD_HBM_OFF);
 				mutex_unlock(&display->panel->panel_lock);
-				set_oppo_display_scene(OPPO_DISPLAY_AOD_SCENE);
+				if (!rc)
+					set_oppo_display_scene(OPPO_DISPLAY_AOD_SCENE);
 			}
 
 			msm_drm_notifier_call_chain(MSM_DRM_EVENT_BLANK,
@@ -1130,9 +1134,20 @@ int dsi_display_set_power(struct drm_connector *connector,
 		default:
 			break;
 		}
-		set_oppo_display_power_status(OPPO_DISPLAY_POWER_DOZE_SUSPEND);
+		if (!rc) {
+			set_oppo_display_power_status(OPPO_DISPLAY_POWER_DOZE_SUSPEND);
+			if (display == primary_display)
+				oppo_display_set_proximity_power(
+					power_mode == SDE_MODE_DPMS_LP1 ?
+					OPPO_DISPLAY_POWER_DOZE : OPPO_DISPLAY_POWER_DOZE_SUSPEND);
+		}
 		break;
 	case SDE_MODE_DPMS_ON:
+		/* Leaving AOD does not require another bridge pre-enable. */
+		if (display == primary_display && display->panel->panel_initialized &&
+		    (get_oppo_display_scene() == OPPO_DISPLAY_AOD_SCENE ||
+		     get_oppo_display_scene() == OPPO_DISPLAY_AOD_HBM_SCENE))
+			previous = oppo_display_set_proximity_power(OPPO_DISPLAY_POWER_ON);
 		blank = MSM_DRM_BLANK_UNBLANK;
 		notifier_data.data = &blank;
 		notifier_data.id = 0;
@@ -1143,14 +1158,18 @@ int dsi_display_set_power(struct drm_connector *connector,
 				mutex_lock(&display->panel->panel_lock);
 				rc = dsi_panel_tx_cmd_set(display->panel, DSI_CMD_AOD_HBM_ON);
 				mutex_unlock(&display->panel->panel_lock);
-				set_oppo_display_scene(OPPO_DISPLAY_AOD_HBM_SCENE);
+				if (!rc)
+					set_oppo_display_scene(OPPO_DISPLAY_AOD_HBM_SCENE);
 			} else {
 				rc = dsi_panel_set_nolp(display->panel);
-				set_oppo_display_scene(OPPO_DISPLAY_NORMAL_SCENE);
+				if (!rc)
+					set_oppo_display_scene(OPPO_DISPLAY_NORMAL_SCENE);
 			}
 		}
 		oppo_dsi_update_seed_mode();
 		set_oppo_display_power_status(OPPO_DISPLAY_POWER_ON);
+		if (rc && previous != OPPO_DISPLAY_POWER_ON)
+			oppo_display_set_proximity_power(previous);
 		msm_drm_notifier_call_chain(MSM_DRM_EVENT_BLANK,
 					    &notifier_data);
 		break;
@@ -4645,6 +4664,10 @@ int dsi_display_cont_splash_config(void *dsi_display)
 		}
 	}
 	dsi_config_host_engine_state_for_cont_splash(display);
+#ifdef CONFIG_MACH_OPLUS_SDM710
+	if (display == primary_display)
+		oppo_display_set_proximity_power(OPPO_DISPLAY_POWER_ON);
+#endif
 	mutex_unlock(&display->display_lock);
 
 	return rc;
@@ -7005,6 +7028,10 @@ int dsi_display_disable(struct dsi_display *display)
 	if (rc)
 		pr_err("[%s] failed to disable DSI panel, rc=%d\n",
 		       display->name, rc);
+#ifdef CONFIG_MACH_OPLUS_SDM710
+	else if (display == primary_display)
+		oppo_display_set_proximity_power(OPPO_DISPLAY_POWER_OFF);
+#endif
 
 	mutex_unlock(&display->display_lock);
 	SDE_EVT32(SDE_EVTLOG_FUNC_EXIT);

@@ -100,6 +100,9 @@ void set_oppo_display_power_status(enum oppo_display_power_status power_status);
 
 enum oppo_display_power_status get_oppo_display_power_status(void);
 
+enum oppo_display_power_status
+oppo_display_set_proximity_power(enum oppo_display_power_status mode);
+
 void set_oppo_display_scene(enum oppo_display_scene display_scene);
 
 enum oppo_display_scene get_oppo_display_scene(void);

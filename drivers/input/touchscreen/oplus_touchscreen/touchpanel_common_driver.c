@@ -110,6 +110,22 @@ __attribute__((weak)) int notify_prevention_handle(struct kernel_grip_info* grip
 }
 
 /*******Part3:Function  Area********************************/
+static int tp_apply_face_detect(struct touchpanel_data* ts, int mode) {
+    int state = 0;
+    int ret = ts->ts_ops->mode_switch(ts->chip_data, MODE_FACE_DETECT, mode == 1);
+
+    if (ret < 0) return ret;
+    if (!mode) return 0;
+
+    // Read the initial state only after arming. Keep the stock FAR default
+    // for mode 2 and for firmware without a valid sample yet.
+    if (mode == 1 && ts->ts_ops->get_face_state)
+        state = ts->ts_ops->get_face_state(ts->chip_data);
+    input_event(ts->ps_input_dev, EV_MSC, MSC_RAW, state < 0 ? 0 : state);
+    input_sync(ts->ps_input_dev);
+    return 0;
+}
+
 /**
  * operate_mode_switch - switch work mode based on current params
  * @ts: touchpanel_data struct using for common driver
@@ -153,14 +169,6 @@ void operate_mode_switch(struct touchpanel_data* ts) {
         if (ts->ear_sense_support) {
             ts->ts_ops->mode_switch(ts->chip_data, MODE_EARSENSE, ts->es_enable == 1);
             ts->ts_ops->mode_switch(ts->chip_data, MODE_PALM_REJECTION, ts->palm_enable);
-        }
-
-        if (ts->face_detect_support) {
-            if (ts->fd_enable) {
-                input_event(ts->ps_input_dev, EV_MSC, MSC_RAW, 0);
-                input_sync(ts->ps_input_dev);
-            }
-            ts->ts_ops->mode_switch(ts->chip_data, MODE_FACE_DETECT, ts->fd_enable == 1);
         }
 
         if (ts->fingerprint_underscreen_support) {
@@ -219,6 +227,13 @@ void operate_mode_switch(struct touchpanel_data* ts) {
         }
 
         ts->ts_ops->mode_switch(ts->chip_data, MODE_NORMAL, true);
+        // MODE_NORMAL clears the S3706 NoSleep bit used by face detection.
+        if (ts->face_detect_support && tp_apply_face_detect(ts, ts->fd_enable) < 0 &&
+            ts->fd_enable == 1) {
+            // A request accepted during suspend can only fail asynchronously.
+            input_event(ts->ps_input_dev, EV_MSC, MSC_RAW, -1);
+            input_sync(ts->ps_input_dev);
+        }
     }
 }
 
@@ -4404,37 +4419,30 @@ static const struct file_operations tp_earsense_selfdata_fops = {
         .owner = THIS_MODULE,
 };
 
-// write function of /proc/touchpanel/earsense/es_enable
+// write function of /proc/touchpanel/fd_enable
 static ssize_t proc_fd_enable_write(struct file* file, const char __user* buffer, size_t count,
                                     loff_t* ppos) {
-    int value = 0;
-    char buf[4] = {0};
+    int value, ret = 0;
     struct touchpanel_data* ts = PDE_DATA(file_inode(file));
 
-    if (count > 2) return count;
-    if (!ts) return count;
-
-    if (copy_from_user(buf, buffer, count)) {
-        TPD_INFO("%s: read proc input error.\n", __func__);
-        return count;
-    }
-    sscanf(buf, "%d", &value);
-    if (value > 2) return count;
-
-    TPD_DEBUG("%s value: %d, es_enable :%d\n", __func__, value, ts->fd_enable);
-    if (value == ts->fd_enable) return count;
+    if (!ts || !ts->ts_ops->mode_switch) return -ENODEV;
+    if (count > 2 || kstrtoint_from_user(buffer, count, 10, &value) || value < 0 || value > 2)
+        return -EINVAL;
 
     mutex_lock(&ts->mutex);
-    ts->fd_enable = value;
-    if (!ts->is_suspended && (ts->suspend_state == TP_SPEEDUP_RESUME_COMPLETE)) {
-        if (ts->fd_enable) {
-            input_event(ts->ps_input_dev, EV_MSC, MSC_RAW, 0);
-            input_sync(ts->ps_input_dev);
-        }
-        ts->ts_ops->mode_switch(ts->chip_data, MODE_FACE_DETECT, ts->fd_enable == 1);
+    TPD_DEBUG("%s value: %d, fd_enable: %d, state: %d\n", __func__, value,
+              ts->fd_enable, ts->suspend_state);
+    if (value != ts->fd_enable) {
+        // A disarm can race the blank notifier before tp_suspend() takes
+        // the mutex. Do not clear the request and leave the IC enabled.
+        if (!ts->is_suspended && (ts->suspend_state == TP_SPEEDUP_RESUME_COMPLETE ||
+                                  (!value && ts->suspend_state == TP_SUSPEND_EARLY_EVENT)))
+            ret = tp_apply_face_detect(ts, value);
+        if (!ret) ts->fd_enable = value;
     }
     mutex_unlock(&ts->mutex);
 
+    if (ret < 0) return ret;
     return count;
 }
 

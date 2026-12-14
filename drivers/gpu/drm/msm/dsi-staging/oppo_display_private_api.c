@@ -2550,6 +2550,29 @@ void oplus_display_set_fp_state(int state)
 static DEVICE_ATTR(fp_state, S_IRUGO, oppo_display_get_fp_state, NULL);
 
 /*
+ * Proximity needs the target mode before unblank, but the completed mode
+ * on blank. Keep power_status reporting the actual panel state for UDFPS.
+ */
+static enum oppo_display_power_status proximity_power = OPPO_DISPLAY_POWER_OFF;
+
+enum oppo_display_power_status
+oppo_display_set_proximity_power(enum oppo_display_power_status mode)
+{
+	enum oppo_display_power_status old = xchg(&proximity_power, mode);
+
+	if (old != mode)
+		sysfs_notify(kernel_kobj, "oppo_display", "proximity_power");
+	return old;
+}
+
+static ssize_t proximity_power_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%d\n", READ_ONCE(proximity_power));
+}
+static DEVICE_ATTR_RO(proximity_power);
+
+/*
  * Create a group of attributes so that we can create and destroy them all
  * at once.
  */
@@ -2562,6 +2585,7 @@ static struct attribute *oppo_display_attrs[] = {
 	&dev_attr_dump_info.attr,
 	&dev_attr_panel_dsc.attr,
 	&dev_attr_power_status.attr,
+	&dev_attr_proximity_power.attr,
 	&dev_attr_display_regulator_control.attr,
 	&dev_attr_panel_id.attr,
 	&dev_attr_sau_closebl_node.attr,

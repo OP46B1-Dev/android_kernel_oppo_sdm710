@@ -140,6 +140,10 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 {
 	int rc = 0;
 	struct dsi_bridge *c_bridge = to_dsi_bridge(bridge);
+#ifdef CONFIG_MACH_OPLUS_SDM710
+	enum oppo_display_power_status previous = OPPO_DISPLAY_POWER_OFF;
+	bool waking;
+#endif
 
 	if (!bridge) {
 		pr_err("Invalid params\n");
@@ -170,8 +174,20 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 	}
 
 	SDE_ATRACE_BEGIN("dsi_bridge_pre_enable");
+#ifdef CONFIG_MACH_OPLUS_SDM710
+	/* Let the HAL disarm IR and request face detection before TP resume. */
+	waking = c_bridge->display == get_main_display() &&
+		!(c_bridge->dsi_mode.dsi_mode_flags & DSI_MODE_FLAG_DMS) &&
+		sde_connector_get_lp(c_bridge->display->drm_conn) == SDE_MODE_DPMS_ON;
+	if (waking)
+		previous = oppo_display_set_proximity_power(OPPO_DISPLAY_POWER_ON);
+#endif
 	rc = dsi_display_prepare(c_bridge->display);
 	if (rc) {
+#ifdef CONFIG_MACH_OPLUS_SDM710
+		if (waking)
+			oppo_display_set_proximity_power(previous);
+#endif
 		pr_err("[%d] DSI display prepare failed, rc=%d\n",
 		       c_bridge->id, rc);
 		SDE_ATRACE_END("dsi_bridge_pre_enable");
@@ -181,6 +197,10 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 	SDE_ATRACE_BEGIN("dsi_display_enable");
 	rc = dsi_display_enable(c_bridge->display);
 	if (rc) {
+#ifdef CONFIG_MACH_OPLUS_SDM710
+		if (waking)
+			oppo_display_set_proximity_power(previous);
+#endif
 		pr_err("[%d] DSI display enable failed, rc=%d\n",
 				c_bridge->id, rc);
 		(void)dsi_display_unprepare(c_bridge->display);

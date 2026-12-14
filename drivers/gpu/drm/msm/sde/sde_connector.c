@@ -498,7 +498,8 @@ static int _sde_connector_update_power_locked(struct sde_connector *c_conn)
 		rc = set_power(connector, mode, display);
 		mutex_lock(&c_conn->lock);
 	}
-	c_conn->last_panel_power_mode = mode;
+	if (!rc)
+		c_conn->last_panel_power_mode = mode;
 
 	mutex_unlock(&c_conn->lock);
 	if (mode != SDE_MODE_DPMS_ON)
